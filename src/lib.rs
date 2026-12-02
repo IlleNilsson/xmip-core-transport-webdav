@@ -8,7 +8,10 @@
 //! PROPFIND lists, GET reads, PUT writes, DELETE removes, MKCOL creates.
 //! A Receive Location lists the collection and takes each member — one it
 //! refused it leaves there, and does not take again while it is unchanged; a Send
-//! Location PUTs to a URL. Either may instead accept clients directly
+//! Location PUTs each Message as a member of the collection, named as the
+//! file family names a file (`transport::file_name`; ADR-0024, amendment
+//! 2026-12-02): the name it was received under, else its `name` pattern or
+//! the identifier. Either may instead accept clients directly
 //! through [`Session`], one client's worth of server over a [`Store`].
 //!
 //! **LOCK is the native claim**, ADR-0024. A `WebDAV` server grants one
@@ -25,9 +28,10 @@
 //! `xmip-core-library-tls`'s, per ADR-0033, reached through the http
 //! technology's endpoint.
 //!
-//! A send target is `webdav://host:port/path/name` or `http://…`, or a
-//! name alone inside this transport's collection. The origin URI is the
-//! member's URL under this crate's scheme: `webdav://host:port/path/name`.
+//! A Send Location names the empty target, its collection; a test or a tool
+//! names `webdav://host:port/path/name` or `http://…`, or a name alone
+//! inside this transport's collection. The origin URI is the member's URL
+//! under this crate's scheme: `webdav://host:port/path/name`.
 //!
 //! **Built with its `declaration` feature alone** the crate is
 //! [`declaration`].
@@ -38,6 +42,8 @@ pub mod client;
 pub mod declaration;
 #[cfg(feature = "default")]
 mod locked;
+#[cfg(feature = "default")]
+mod loopback;
 #[cfg(feature = "default")]
 pub mod session;
 #[cfg(feature = "default")]
@@ -57,13 +63,11 @@ use net::{Endpoint, Schemes, Target};
 #[cfg(feature = "default")]
 pub use session::{Event, Session, Store};
 #[cfg(feature = "default")]
-use transport::error::{Result, protocol_error};
-#[cfg(feature = "default")]
-use transport::loopback::{FarEnd, LOOPBACK_TIMEOUT, Loopback};
+use transport::error::Result;
 #[cfg(feature = "default")]
 use transport::{
-    ArrivalIdentity, Arrived, Artifact, Claimed, Configured, Directions, Refused, ResourceClaim,
-    Transport, listening::Listening,
+    Arrived, Artifact, Claimed, Configured, Directions, Refused, ResourceClaim, Transport,
+    file_name::Naming,
 };
 #[cfg(feature = "default")]
 use xcore::settings::{Read, Settings};
@@ -73,14 +77,12 @@ use crate::locked::Locked;
 #[cfg(feature = "default")]
 pub use xml::Member;
 
-/// The one member the loopback pair puts into the root collection.
-#[cfg(feature = "default")]
-const LOOPBACK_MEMBER: &str = "probe.bin";
-
 #[cfg(feature = "default")]
 #[derive(Clone)]
 pub struct WebDavTransport {
     collection: String,
+    /// How a send names the member it puts: its Location's `name` pattern.
+    naming: Naming,
     timeout: Option<Duration>,
     /// How long a lock — a receive's claim on a member, or a claim's — is
     /// asked to hold.
@@ -102,6 +104,7 @@ impl WebDavTransport {
     pub fn new(collection_url: impl Into<String>) -> Self {
         Self {
             collection: collection_url.into(),
+            naming: Naming::default(),
             timeout: None,
             lock_timeout: LOCK_TIMEOUT,
             connections: Connections::new(),
@@ -150,7 +153,8 @@ impl WebDavTransport {
     }
 
     /// `target` as a full URL: as it is when it carries a scheme, else a
-    /// name inside this transport's collection.
+    /// name inside this transport's collection; the empty target, a Send
+    /// Location's, the collection itself.
     fn resolve(&self, target: &str) -> String {
         if Target::parse(target).is_ok() {
             target.to_string()
@@ -182,12 +186,21 @@ impl Configured for WebDavTransport {
         address
     }
 
+    /// The empty target: the collection the address names, each Message a
+    /// member of it named as it says (ADR-0024, amendment 2026-12-02).
+    fn own_target(_address: &str) -> &str {
+        transport::destination::OWN
+    }
+
     fn timeout_kept(&mut self) -> Option<&mut dyn transport::configured::TimeoutKept> {
         Some(&mut self.timeout)
     }
 
     fn configured(address: &str, settings: &Read) -> Result<Self> {
-        Ok(Self::new(address).locking_for(settings.duration("lock_timeout")))
+        Ok(Self {
+            naming: Naming::read(settings),
+            ..Self::new(address).locking_for(settings.duration("lock_timeout"))
+        })
     }
 
     /// The connections its clients share, an HTTP/2 one's frames in a span
@@ -293,16 +306,19 @@ impl Transport for WebDavTransport {
         )
     }
 
+    /// One member, named as the Message says ([`Naming::placed`]) in the
+    /// collection, or in the one a target names; the name a test or a tool
+    /// gave, where it sent bytes it holds. The path is read decoded and
+    /// written percent-encoded, a segment's every byte outside RFC 3986's
+    /// unreserved set escaped (`codec::percent`).
     fn send_from(&self, target: &str, outgoing: transport::Outgoing<'_>) -> Result<()> {
-        let bytes: &[u8] = &outgoing.gather()?;
         let url = self.resolve(target);
-        if url.ends_with('/') {
-            return Err(protocol_error(format!(
-                "a send target that names a collection rather than a member: {url}"
-            )));
-        }
+        let named = Target::parse(&url)?;
+        let path = codec::percent::decode(named.path());
+        let member = self.naming.placed(&outgoing, &path, "", &url)?;
+        let url = format!("{}/{}", named.root(), codec::percent::encode(&member, true));
         let (mut client, path) = self.open(&url)?;
-        client.put(&path, bytes)
+        client.put(&path, &outgoing.gather()?)
     }
 
     fn claims(&self) -> Option<&dyn ResourceClaim> {
@@ -334,54 +350,11 @@ impl ResourceClaim for WebDavTransport {
     }
 }
 
-#[cfg(feature = "default")]
-impl WebDavTransport {
-    /// Both ends on this machine: an ephemeral local port serving the root
-    /// collection, the loopback timeout.
-    #[must_use]
-    pub fn loopback() -> Self {
-        Self::new("webdav://127.0.0.1:0").timing_out_after(LOOPBACK_TIMEOUT)
-    }
-}
-
-#[cfg(feature = "default")]
-impl Loopback for WebDavTransport {
-    fn arrival_identity(&self) -> ArrivalIdentity {
-        ArrivalIdentity::Unnamed(
-            "a file names no sender: the share it was taken from is in its origin",
-        )
-    }
-
-    /// A bound listener waiting for its one client. `WebDAV` keeps its
-    /// connection, so the session reads it until the PUT.
-    fn far_end(&self) -> Result<Box<dyn FarEnd>> {
-        let transport = self.clone();
-        Ok(Box::new(Listening::new(
-            move |listener: &TcpListener| {
-                transport
-                    .accept_one(listener)?
-                    .next_put()?
-                    .ok_or_else(|| protocol_error("the client closed without storing"))
-            },
-            self.bind()?,
-        )))
-    }
-
-    /// PUT the payload as one member of the root collection, from a fresh
-    /// near end on one connection to `address`.
-    fn send_to(&self, address: &str, payload: &[u8]) -> Result<()> {
-        let near = Self {
-            collection: format!("http://{address}"),
-            ..self.clone()
-        };
-        near.send(LOOPBACK_MEMBER, payload)
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::collections::BTreeMap;
+    use transport::{Loopback, Taken};
     use xcore::settings::{Applies, Given};
 
     #[test]
@@ -475,6 +448,64 @@ mod tests {
         assert!(arrived[1].origin_uri.ends_with("/orders/2.edi"));
         assert!(session.store().files_in("/orders").expect("c").is_empty());
         assert!(session.store().locks.is_empty(), "every lock given back");
+    }
+
+    /// Two Messages sent to one Location land as two members of its
+    /// collection, each under the name it was received under, percent-encoded
+    /// as a URL's segment, and one carrying none under the Location's
+    /// pattern, as the file family names a file; held bytes sent to the
+    /// Location's own target name nothing, and are refused before a request
+    /// is made.
+    #[test]
+    fn each_message_is_put_under_its_own_name_in_the_collection() {
+        use transport::file_name::received_as;
+        let (far_end, listener, address) = far_end();
+        let given = [(
+            "name".to_string(),
+            Given::Text("order-{message}.edi".to_string()),
+        )];
+        let location = format!("webdav://{address}/orders");
+        let near = <WebDavTransport as Configured>::open(&location, Applies::Send, &given)
+            .expect("built")
+            .timing_out_after(secs(2));
+        let refused = near
+            .send(WebDavTransport::own_target(&location), b"held")
+            .expect_err("names nothing");
+        assert!(refused.message.contains("names no file"), "{refused}");
+        let message = "0199f0a1-7c2e";
+        let sender = std::thread::spawn(move || {
+            for name in [Some("1.edi"), Some("order 2.edi"), None] {
+                let context = received_as(name);
+                let body = name.unwrap_or("patterned").as_bytes();
+                let outgoing = transport::Outgoing::held(body).carrying(&context);
+                let own = WebDavTransport::own_target(&location);
+                near.send_from(own, outgoing.of_message(message))?;
+            }
+            Ok::<_, transport::TransportError>(())
+        });
+        let mut store = Store::default();
+        store.files.insert("/orders".to_string(), BTreeMap::new());
+        let mut session = far_end
+            .accept_one(&listener)
+            .expect("accepting")
+            .with_store(store);
+        let put: Vec<Taken> = (0..3)
+            .map(|_| session.next_put().expect("put").expect("one"))
+            .collect();
+        sender.join().expect("thread").expect("sent");
+        let patterned = format!("order-{message}.edi");
+        let expected = [
+            ("1.edi", "1.edi"),
+            ("order%202.edi", "order 2.edi"),
+            (patterned.as_str(), "patterned"),
+        ];
+        for (taken, (member, bytes)) in put.iter().zip(expected) {
+            let written = format!("/orders/{member}");
+            assert!(taken.origin_uri.ends_with(&written), "{}", taken.origin_uri);
+            assert_eq!(taken.bytes, bytes.as_bytes());
+        }
+        let members = session.store().files_in("/orders").expect("the collection");
+        assert_eq!(members.len(), 3, "none written over another");
     }
 
     #[test]

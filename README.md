@@ -12,9 +12,21 @@ A receive lists the collection and LOCKs each member it hands up — the lock is
 
 The lock — a receive's, and a claim's — is asked to hold for `lock_timeout` (a duration, 600 seconds when left out), written as the LOCK's `Timeout: Second-<n>` header (RFC 4918 section 10.7; the server may grant less). It must outlast the longest receive cycle: a lock that lapses mid-cycle lets another node take the member too. The requests are the ones a receive always made — LOCK, GET, DELETE — only later; a failure or a refusal adds one UNLOCK.
 
+## What a send writes
+
+A Send Location's address is its collection, and every send names the empty target (`Configured::own_target`, `transport::destination::OWN`), the collection itself. Each Message is PUT there as one member, named as the file family names a file, written once in the transport capability (`transport::file_name::Naming::placed`; ADR-0024, amendment 2026-12-02): the name the Message was received under, `file.name` in its context; where it carries none, the Send Location's `name` pattern, `{message}` in it the Message's identifier; or the identifier alone. A name naming a path rather than a member (`..`, `sub/order.edi`) is refused in words, permanently, and nothing is put. The member's path is written percent-encoded, every byte outside RFC 3986's unreserved set of a segment escaped (`codec::percent`), so `order 7.edi` is the member `order%207.edi`. A member already of the name is written over: two Messages received under one name leave the last one's member. A test or a tool that sends bytes it holds names the member itself, a name inside the collection or `webdav://host:port/path/name`. Until 2026-12-02 a Send Location's address named one member, and every Message was PUT over the one before (open problem 172).
+
+```toml
+[[applications.send_ports]]
+name = "Billing"
+address = "webdav://files.example:8080/billing"   # /billing/order-1001.edi, for order-1001.edi dropped in
+[applications.send_ports.settings]
+name = "order-{message}.edi"     # /billing/order-<identifier>.edi, for one received otherwise
+```
+
 ## The declaration
 
-What a Location of this technology is configured with is two `const`s in its `declaration` module, `src/declaration.rs`, beside the code, which `Configured` reads (ADR-0064, amendment 2026-11-26): `declaration::SETTINGS`, `timeout` and `lock_timeout`, and `SCHEMES`, `webdav` and `webdavs`; `lock_timeout`'s default, `declaration::LOCK_TIMEOUT`, is declared there too, and a transport locks for it from there. Built with its `declaration` feature alone (`--no-default-features --features declaration`), the crate is those and nothing more: its code and every crate the code is built on — the http technology, and with it TLS — are behind the default feature, and `tls`, which is code, turns the default on with it. So the library the surfaces load carries it without the code, through the gathering crate xmip-core-declaration (open problem 48), and the language server and the desktop suggest and check a WebDAV Location's settings though no node in their process loaded the technology. `test/Declaration.Test.ps1` in the estate holds that the declaration builds nothing the transport capability does not.
+What a Location of this technology is configured with is two `const`s in its `declaration` module, `src/declaration.rs`, beside the code, which `Configured` reads (ADR-0064, amendment 2026-11-26): `declaration::SETTINGS`, `timeout`, `lock_timeout` and the capability's `name` (`transport::file_name::PATTERN`), and `SCHEMES`, `webdav` and `webdavs`; `lock_timeout`'s default, `declaration::LOCK_TIMEOUT`, is declared there too, and a transport locks for it from there. Built with its `declaration` feature alone (`--no-default-features --features declaration`), the crate is those and nothing more: its code and every crate the code is built on — the http technology, and with it TLS — are behind the default feature, and `tls`, which is code, turns the default on with it. So the library the surfaces load carries it without the code, through the gathering crate xmip-core-declaration (open problem 48), and the language server and the desktop suggest and check a WebDAV Location's settings though no node in their process loaded the technology. `test/Declaration.Test.ps1` in the estate holds that the declaration builds nothing the transport capability does not.
 
 ## Verification
 

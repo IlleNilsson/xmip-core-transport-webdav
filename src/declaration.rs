@@ -11,7 +11,9 @@ pub const LOCK_TIMEOUT: Duration = Duration::from_secs(600);
 
 /// Every setting a Location takes beyond its address, the collection's
 /// URL, `webdav://host:port/orders`: the collection a Receive Location
-/// takes from and a Send Location's names resolve inside.
+/// takes from and a Send Location's names resolve inside. A Send
+/// Location's `name` is the capability's pattern
+/// (`transport::file_name::PATTERN`).
 pub const SETTINGS: &Settings = &Settings {
     technology: env!("CARGO_PKG_NAME"),
     settings: &[
@@ -32,6 +34,7 @@ pub const SETTINGS: &Settings = &Settings {
                       when left out.",
             applies: Applies::Both,
         },
+        transport::file_name::PATTERN,
     ],
 };
 

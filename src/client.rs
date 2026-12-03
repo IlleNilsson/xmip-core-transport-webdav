@@ -3,14 +3,16 @@
 //! are HTTP's, on the connections the http technology keeps
 //! (`endpoint::Connections`): opened on the first request to the server and
 //! kept for every request after, by the transport and every client it
-//! hands them to.
+//! hands them to. A `PUT`'s body is written as it is read
+//! (`endpoint::Body`), never gathered.
 
 use std::time::Duration;
 
-use http::endpoint::{Connections, Offer};
+use http::endpoint::{Body, Connections, Offer};
 use http::status;
 use net::Endpoint;
 use net::http::{Request, Response};
+use transport::Outgoing;
 use transport::error::{Result, protocol_error};
 
 use crate::xml::{self, Member};
@@ -70,9 +72,17 @@ impl Client {
     /// build has no `tls` feature for, the connection broke, or the answer
     /// was not HTTP.
     pub fn exchange(&mut self, request: &Request) -> Result<Response> {
+        let held = Outgoing::held(&request.body);
+        self.exchange_from(request, &held)
+    }
+
+    /// One request's head, its body `body` written as it is read, and its
+    /// response, whatever the status.
+    fn exchange_from(&mut self, request: &Request, body: &dyn Body) -> Result<Response> {
         let request = request.clone().header("Host", &self.authority);
+        let offer = Offer::Http11;
         self.connections
-            .exchange(&self.endpoint, self.timeout, Offer::Http11, &request)
+            .exchange_from(&self.endpoint, self.timeout, offer, &request, body)
     }
 
     /// One request that must succeed.
@@ -126,16 +136,14 @@ impl Client {
         Ok(self.expect_ok(&Request::new("GET", href))?.body)
     }
 
-    /// Store `bytes` at `href`.
+    /// Store `body` at `href`, written as it is read.
     ///
     /// # Errors
-    /// Where the collection is not there, somebody holds a lock on it, or
-    /// the server refused.
-    pub fn put(&mut self, href: &str, bytes: &[u8]) -> Result<()> {
-        let request = Request::new("PUT", href)
-            .header("Content-Type", "application/octet-stream")
-            .body(bytes);
-        self.expect_ok(&request).map(|_| ())
+    /// Where the collection is not there, somebody holds a lock on it, the
+    /// server refused, or `body` could not be read.
+    pub fn put(&mut self, href: &str, body: &dyn Body) -> Result<()> {
+        let request = Request::new("PUT", href).header("Content-Type", "application/octet-stream");
+        judged(self.exchange_from(&request, body)?).map(|_| ())
     }
 
     /// Remove `href`.

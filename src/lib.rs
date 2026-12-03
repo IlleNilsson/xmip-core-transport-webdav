@@ -301,8 +301,8 @@ impl Transport for WebDavTransport {
     }
 
     fn sending(&self) -> transport::Sending {
-        transport::Sending::Gathered(
-            "the HTTP client writes a request whole, its length counted from it",
+        transport::Sending::Streamed(
+            "the PUT's body is written as it is read, its Content-Length the Message's",
         )
     }
 
@@ -310,7 +310,8 @@ impl Transport for WebDavTransport {
     /// collection, or in the one a target names; the name a test or a tool
     /// gave, where it sent bytes it holds. The path is read decoded and
     /// written percent-encoded, a segment's every byte outside RFC 3986's
-    /// unreserved set escaped (`codec::percent`).
+    /// unreserved set escaped (`codec::percent`). The member is written as
+    /// the Message is read, never gathered.
     fn send_from(&self, target: &str, outgoing: transport::Outgoing<'_>) -> Result<()> {
         let url = self.resolve(target);
         let named = Target::parse(&url)?;
@@ -318,7 +319,7 @@ impl Transport for WebDavTransport {
         let member = self.naming.placed(&outgoing, &path, "", &url)?;
         let url = format!("{}/{}", named.root(), codec::percent::encode(&member, true));
         let (mut client, path) = self.open(&url)?;
-        client.put(&path, &outgoing.gather()?)
+        client.put(&path, &outgoing)
     }
 
     fn claims(&self) -> Option<&dyn ResourceClaim> {
@@ -698,7 +699,9 @@ mod tests {
             client.lock("/new/none", LOCK_TIMEOUT).is_err(),
             "nothing to lock"
         );
-        client.put("/new/a.txt", b"a").expect("stored");
+        client
+            .put("/new/a.txt", &transport::Outgoing::held(b"a"))
+            .expect("stored");
         let members = client.list("/new").expect("listed");
         assert_eq!(members.len(), 2);
         assert!(members[0].collection);

@@ -57,3 +57,6 @@ xcore = { workspace = true, features = ["test-support"] }
 # A Message's context received under a name (`transport::file_name`), from
 # the capability's test support and never a production build (ADR-0044).
 transport = { workspace = true, features = ["test-support"] }
+# The far end a Message far larger than a chunk is put to and digested at,
+# what the process held counted (`http::fixture::sent`; open problem 38).
+http = { workspace = true, features = ["test-support"] }

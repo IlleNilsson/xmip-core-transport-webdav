@@ -3,7 +3,7 @@ name = "xmip-core-transport-webdav"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-repository = "https://github.com/IlleNilsson/xmip-core-transport-webdav"
+repository = "https://github.com/xmip-io/xmip-core-transport-webdav"
 description = "WebDAV transport: a collection over HTTP — PROPFIND lists, GET and DELETE take, PUT delivers, and LOCK is the native claim, so two nodes never take one file twice. A xmip-core-transport technology."
 publish.workspace = true
 
